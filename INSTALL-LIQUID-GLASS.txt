@@ -1,0 +1,7 @@
+Run in the project folder:
+
+1) npm install
+2) npm run setup:glass
+3) npm run dev
+
+The setup step fetches original upstream Liquid Glass files from the official registry. Internet access is required.
