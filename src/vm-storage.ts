@@ -15,6 +15,7 @@ export interface IsoImage {
   name: string;
   sizeBytes: number;
   registeredAt: string;
+  contentStored?: boolean;
 }
 
 export interface VmData {
@@ -46,7 +47,8 @@ function isIsoImage(value: unknown): value is IsoImage {
     && typeof value.id === 'string'
     && typeof value.name === 'string'
     && Number.isFinite(value.sizeBytes)
-    && typeof value.registeredAt === 'string';
+    && typeof value.registeredAt === 'string'
+    && (value.contentStored === undefined || typeof value.contentStored === 'boolean');
 }
 
 export function loadVmData(): VmData {
@@ -57,14 +59,14 @@ export function loadVmData(): VmData {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error('The saved VM data is not valid JSON.');
+    throw new Error('Сохранённые данные повреждены: не удалось прочитать формат JSON.');
   }
   if (!isRecord(parsed)
     || !Array.isArray(parsed.machines)
     || !parsed.machines.every(isVmConfiguration)
     || !Array.isArray(parsed.isos)
     || !parsed.isos.every(isIsoImage)) {
-    throw new Error('The saved VM data has an unsupported or invalid format.');
+    throw new Error('Сохранённые данные имеют неизвестный или некорректный формат.');
   }
   return { machines: parsed.machines, isos: parsed.isos };
 }

@@ -1,25 +1,22 @@
 # OEmulator
 
-OEmulator packages its existing React 19, TypeScript, Vite, Tailwind CSS 4 and Liquid Glass-style
-interface in a Capacitor Android application. The app currently saves **VM configurations** on
-the device; it does not run virtual machines.
+OEmulator — Android-оболочка на Capacitor для React 19, TypeScript, Vite и Liquid Glass-интерфейса.
+Сейчас приложение управляет сохранёнными **конфигурациями** виртуальных машин. Запуска QEMU пока нет.
 
-## Architecture
+## Архитектура
 
-- `src/` — responsive React interface, client-side VM configuration validation and local storage.
-- `android/` — generated Capacitor Android app (minimum Android API 24).
-- `native/qemu-bridge/` — Kotlin Android library with the typed JNI contract for a future QEMU
-  runtime. Native JNI/C++ and QEMU binaries are not implemented or bundled.
-- `qemu/` — existing QEMU Git submodule; this project does not modify or vendor over it.
-- `.github/workflows/android.yml` — reproducible web checks, Capacitor sync, debug APK build and
-  artifact upload.
+- `src/` — адаптивный интерфейс, проверка конфигураций, постоянное хранилище настроек и содержимого ISO.
+- `android/` — приложение Capacitor для Android, минимальная версия API 24 (Android 7.0).
+- `native/qemu-bridge/` — Android/Kotlin-модуль с типизированным JNI-контрактом будущего runtime.
+- `qemu/` — существующий Git submodule QEMU; его содержимое не изменяется.
+- `.github/workflows/android.yml` — проверка TypeScript и сборка debug APK с загрузкой артефакта.
 
-Android packaging targets `arm64-v8a` and `x86_64`. This only prepares the app/package boundary;
-it does not mean QEMU can run on either architecture yet.
+Android-приложение собирается для `arm64-v8a` и `x86_64`. Это ABI хоста. Архитектуры гостевых
+систем пока не объявлены, потому что нативный runtime ещё не подключён.
 
-## Build the web app
+## Сборка веб-части
 
-Use Node.js 22 or newer and npm:
+Нужны Node.js 22 или новее и npm:
 
 ```bash
 npm ci
@@ -27,10 +24,9 @@ npm run typecheck
 npm run build
 ```
 
-## Build Android locally
+## Сборка Android локально
 
-Install Android Studio or the Android SDK command-line tools, Android SDK Platform 36 and a JDK 21.
-Then run:
+Установите JDK 21, Android SDK Platform 36 и Build Tools 36.0.0:
 
 ```bash
 npm ci
@@ -39,40 +35,46 @@ npm run cap:sync
 npm run android:debug
 ```
 
-The debug APK is written to
-`android/app/build/outputs/apk/debug/app-debug.apk`. The Capacitor Android platform currently
-requires Android API 24 (Android 7.0) or newer. No storage or media permission is requested: ISO
-registration uses the user-mediated file picker, and only the selected file's name and size are
-saved. The Android app's Internet permission is used by the existing remote Google Fonts import.
+APK появится в `android/app/build/outputs/apk/debug/app-debug.apk`.
+Разрешение на чтение общего хранилища не запрашивается: пользователь выбирает ISO через системный
+диалог. Новые ISO сохраняются в IndexedDB внутри данных WebView-приложения; настройки VM хранятся
+локально в WebView. Удаление данных приложения Android удалит и эти данные.
 
-## GitHub Actions APK
+## APK из GitHub Actions
 
-The Android workflow runs for pushes, pull requests, and manual dispatch. Open the completed run
-under **Actions → Android Build**, then download the `oemulator-debug-apk` artifact from the run's
-**Artifacts** section. The artifact contains `app-debug.apk`.
+Workflow запускается при push, pull request и вручную. В GitHub откройте
+**Actions → Android Build → Run workflow**, выберите ветку и запустите сборку. После успешного
+запуска скачайте артефакт **`oemulator-debug-apk`** из раздела **Artifacts**. Внутри архива —
+`app-debug.apk`.
 
-## Implemented now
+## Что работает
 
-- Responsive Liquid Glass interface with functional navigation for Overview, Virtual machines,
-  ISO Library, Storage and Settings.
-- Create, edit, delete, validate, and persist VM configuration records in device-local browser
-  storage. Configurations include OS, CPU cores, RAM, virtual disk capacity and an optional ISO
-  record.
-- User-mediated `.iso` file selection and persistence of ISO **metadata only**.
-- Explicit error states for invalid input, unreadable saved data and local-storage write errors.
-- Kotlin/JNI API declarations for runtime initialization, VM configuration and lifecycle, status,
-  CPU/RAM values, disk image management and display attachment.
+- Русскоязычная адаптивная Liquid Glass-навигация: «Обзор», «Виртуальные машины», «Библиотека ISO»,
+  «Хранилище» и «Настройки».
+- Создание, редактирование и удаление конфигураций VM: ОС, ядра CPU, объём RAM, заданная ёмкость
+  диска и выбранный ISO. Конфигурации сохраняются на устройстве.
+- Импорт и сохранение содержимого ISO в IndexedDB, показ имени и размера, выбор ISO для
+  конфигурации и удаление образа из локальной библиотеки.
+- Явная проверка пользовательских данных и ошибки чтения/записи локального хранилища.
+- Экран параметров VM и экран состояния вывода. Экран не подменяется изображением: пока runtime
+  отсутствует, показывается объяснение, а управление сеансом отключено.
+- Kotlin/JNI API-контракт для будущей инициализации QEMU, конфигурации, статуса и управления VM,
+  дисками и Android `Surface`. Нативная реализация отсутствует.
 
-## QEMU integration status and limitations
+## Текущее состояние QEMU и ограничения
 
-**QEMU is not integrated.** There is no compiled QEMU runtime, C/C++ JNI implementation, VM start
-or stop operation, live status source, disk image creation, or display output. The Kotlin `external`
-methods in `native/qemu-bridge/` are declarations and must not be called until their matching JNI
-library exists. The UI never reports a VM as running.
+**QEMU Runtime не подключён.** В проекте нет собранного QEMU, C/C++ JNI-реализации, `libqemu_bridge.so`,
+реального создания диска, запуска/остановки VM, статуса процесса, видеовывода или журнала QEMU.
+В интерфейсе кнопки запуска и остановки отключены, статусы работы не имитируются.
 
-ISO file selection currently saves only its filename and size; it does not copy or retain ISO
-contents, so an ISO cannot be consumed by QEMU. Configured disk capacity is metadata, not an
-allocated disk file. A working runtime still needs an Android NDK cross-build and validation of
-QEMU and its dependencies for each ABI, followed by native JNI implementation, file lifecycle,
-display integration, and device testing. See
-[`native/qemu-bridge/README.md`](native/qemu-bridge/README.md) for the investigated build boundary.
+Текущий upstream QEMU build использует `configure`, который настраивает Meson/Ninja, а
+кросс-компиляция описывается machine/cross-file. Готового Android-проекта QEMU в этом репозитории
+нет. Полная интеграция потребует Android NDK/sysroot и проверки зависимостей для каждой ABI,
+сборки QEMU targets для `arm64-v8a` (основная цель) и при необходимости `x86_64`, JNI-обвязки,
+управления файлами и вывода изображения. Это ещё не реализовано — подробности в
+[`native/qemu-bridge/README.md`](native/qemu-bridge/README.md).
+
+KVM возможен только если устройство и ядро Android предоставляют приложению доступ к нему.
+Если KVM недоступен, QEMU потребуется TCG; его производительность на телефоне может быть низкой.
+Ни KVM, ни TCG сейчас не подключены. BIOS/UEFI, гостевая архитектура, сеть и общие каталоги не
+предлагаются как работающие функции.
