@@ -5,6 +5,10 @@ android {
     namespace 'com.oemulator.qemubridge'
     compileSdk rootProject.ext.compileSdkVersion
 
+    kotlinOptions {
+        jvmTarget = '1.8'
+    }
+
     defaultConfig {
         minSdkVersion rootProject.ext.minSdkVersion
     }
