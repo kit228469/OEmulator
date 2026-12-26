@@ -6,20 +6,29 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --pretty false",
+    "cap:sync": "cap sync android",
+    "android:debug": "cd android && ./gradlew assembleDebug",
     "preview": "vite preview --host 0.0.0.0",
     "setup:glass": "npx shadcn@4.24.1 add https://liquidglass.onemorethink.dev/r/liquid-glass.json"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "^6.0.5",
-    "vite": "^8.2.1",
-    "typescript": "^7.0.2",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "lucide-react": "^0.468.0",
+    "@capacitor/android": "8.7.2",
+    "@capacitor/core": "8.7.2",
+    "@tailwindcss/vite": "^4.3.3",
     "@ui-sdk/core": "0.1.0-beta.13",
     "@ui-sdk/react": "0.1.0-beta.13",
+    "@vitejs/plugin-react": "^6.0.5",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "tailwindcss": "^4.3.3",
-    "@tailwindcss/vite": "^4.3.3"
+    "typescript": "^7.0.2",
+    "vite": "^8.2.1"
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "@capacitor/cli": "8.7.2",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0"
+  }
 }

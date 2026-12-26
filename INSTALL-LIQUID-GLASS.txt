@@ -1,7 +1,3 @@
-Run in the project folder:
-
-1) npm install
-2) npm run setup:glass
-3) npm run dev
-
-The setup step fetches original upstream Liquid Glass files from the official registry. Internet access is required.
+OEmulator preserves its Liquid Glass visual treatment in src/style.css. The app uses the local
+src/components/GlassCard.tsx wrapper and does not need to fetch component source from a registry.
+The Android build and normal development workflow do not use the optional setup:glass script.

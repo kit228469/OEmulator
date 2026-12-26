@@ -1,30 +1,81 @@
-# OEmulator — Android UI prototype
+# OEmulator
 
-This is a UI-only prototype. It does not launch virtual machines yet.
+OEmulator — Android-оболочка на Capacitor для React 19, TypeScript, Vite и Liquid Glass-интерфейса.
+Сейчас приложение управляет сохранёнными **конфигурациями** виртуальных машин. Запуска QEMU пока нет.
 
-## Original Liquid Glass integration
+## Архитектура
 
-The project is configured for the original `bilalgursen/liquid-glass` React components:
-- React 19
-- Tailwind CSS v4
-- Vite alias `@` -> `src`
-- WebGL2 glass renderer with CSS fallback where WebGL2 is unavailable or reduced motion is enabled
+- `src/` — адаптивный интерфейс, проверка конфигураций, постоянное хранилище настроек и содержимого ISO.
+- `android/` — приложение Capacitor для Android, минимальная версия API 24 (Android 7.0).
+- `native/qemu-bridge/` — Android/Kotlin-модуль с типизированным JNI-контрактом будущего runtime.
+- `qemu/` — существующий Git submodule QEMU; его содержимое не изменяется.
+- `.github/workflows/android.yml` — проверка TypeScript и сборка debug APK с загрузкой артефакта.
 
-Install the upstream component files verbatim:
+Android-приложение собирается для `arm64-v8a` и `x86_64`. Это ABI хоста. Архитектуры гостевых
+систем пока не объявлены, потому что нативный runtime ещё не подключён.
+
+## Сборка веб-части
+
+Нужны Node.js 22 или новее и npm:
 
 ```bash
-npm install
-npm run setup:glass
-npm run dev
+npm ci
+npm run typecheck
+npm run build
 ```
 
-The setup command uses the official upstream shadcn registry:
-`https://liquidglass.onemorethink.dev/r/liquid-glass.json`
+## Сборка Android локально
 
-The app imports upstream `GlassCard` from `@/components/liquid-glass`. These are original library components, not CSS recreations. Some other controls in the upstream set require the UI SDK packages; their beta versions are pinned in `package.json`.
+Установите JDK 21, Android SDK Platform 36 и Build Tools 36.0.0:
 
-## Android
-For Android packaging, add Capacitor in a later stage. The current build is a responsive web UI suitable for an Android WebView shell.
+```bash
+npm ci
+npm run build
+npm run cap:sync
+npm run android:debug
+```
 
-## QEMU status
-QEMU is not integrated in this UI-only stage. All listed systems are sample UI entries; no virtual machines are started.
+APK появится в `android/app/build/outputs/apk/debug/app-debug.apk`.
+Разрешение на чтение общего хранилища не запрашивается: пользователь выбирает ISO через системный
+диалог. Новые ISO сохраняются в IndexedDB внутри данных WebView-приложения; настройки VM хранятся
+локально в WebView. Удаление данных приложения Android удалит и эти данные.
+
+## APK из GitHub Actions
+
+Workflow запускается при push, pull request и вручную. В GitHub откройте
+**Actions → Android Build → Run workflow**, выберите ветку и запустите сборку. После успешного
+запуска скачайте артефакт **`oemulator-debug-apk`** из раздела **Artifacts**. Внутри архива —
+`app-debug.apk`.
+
+## Что работает
+
+- Русскоязычная адаптивная Liquid Glass-навигация: «Обзор», «Виртуальные машины», «Библиотека ISO»,
+  «Хранилище» и «Настройки».
+- Создание, редактирование и удаление конфигураций VM: ОС, ядра CPU, объём RAM, заданная ёмкость
+  диска и выбранный ISO. Конфигурации сохраняются на устройстве.
+- Импорт и сохранение содержимого ISO в IndexedDB, показ имени и размера, выбор ISO для
+  конфигурации и удаление образа из локальной библиотеки.
+- Явная проверка пользовательских данных и ошибки чтения/записи локального хранилища.
+- Экран параметров VM и экран состояния вывода. Экран не подменяется изображением: пока runtime
+отсутствует, показывается объяснение, а управление сеансом отключено.
+- Kotlin/JNI/C++ мост для реальной инициализации, конфигурации, создания raw-диска, запуска и
+остановки процесса. Исполняемый бинарник QEMU пока не собран и не упакован в APK.
+
+## Текущее состояние QEMU и ограничения
+
+**Исполняемый QEMU Runtime ещё не собран и не упакован.** Реализованы C++/JNI lifecycle-мост,
+Capacitor-плагин, создание sparse raw-диска, запуск процесса через `fork/exec`, остановка и чтение
+статуса по PID. Однако binary-файл QEMU отсутствует в текущем APK, поэтому интерфейс должен показать
+явную ошибку и не менять статус машины на «работает».
+
+Текущий upstream QEMU build использует `configure`, который настраивает Meson/Ninja, а
+кросс-компиляция описывается machine/cross-file. Готового Android-проекта QEMU в этом репозитории
+нет. Полная интеграция потребует Android NDK/sysroot и проверки зависимостей для каждой ABI,
+сборки QEMU targets для `arm64-v8a` (основная цель) и при необходимости `x86_64`, JNI-обвязки,
+управления файлами и вывода изображения. Это ещё не реализовано — подробности в
+[`native/qemu-bridge/README.md`](native/qemu-bridge/README.md).
+
+KVM возможен только если устройство и ядро Android предоставляют приложению доступ к нему.
+Если KVM недоступен, QEMU потребуется TCG; его производительность на телефоне может быть низкой.
+Ни KVM, ни TCG сейчас не подключены. BIOS/UEFI, гостевая архитектура, сеть и общие каталоги не
+предлагаются как работающие функции.
