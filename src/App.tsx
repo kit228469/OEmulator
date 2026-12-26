@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -28,7 +28,19 @@ import {
 } from 'lucide-react';
 import { GlassCard } from './components/GlassCard';
 import { MachineEditor, type MachineDraft } from './components/MachineEditor';
-import { clearIsoFiles, deleteIsoFile, saveIsoFile } from './iso-storage';
+import { clearIsoFiles, deleteIsoFile, loadIsoFile, saveIsoFile } from './iso-storage';
+import {
+  configureAndCreateDisk,
+  clearNativeFiles,
+  deleteNativeDisk,
+  deleteNativeIso,
+  getNativeVmStatus,
+  initializeQemu,
+  startNativeVm,
+  stopNativeVm,
+  stageIso,
+  type NativeVmStatus,
+} from './qemu-runtime';
 import {
   loadVmData,
   saveVmData,
@@ -103,6 +115,16 @@ export default function App() {
   const [editorReturn, setEditorReturn] = useState<EditorReturn>('list');
   const [formError, setFormError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [runtime, setRuntime] = useState({
+    available: false,
+    abi: '',
+    error: 'Проверка нативной среды QEMU...',
+  });
+  const [vmStatuses, setVmStatuses] = useState<Record<string, NativeVmStatus>>({});
+
+  useEffect(() => {
+    void initializeQemu().then(setRuntime);
+  }, []);
 
   const configuredDiskGiB = useMemo(
     () => stored.machines.reduce((total, machine) => total + machine.diskGiB, 0),
@@ -257,6 +279,7 @@ export default function App() {
   function handleDeleteMachine(machine: VmConfiguration) {
     if (!window.confirm(`Удалить конфигурацию «${machine.name}»?`)) return;
     if (persist(stored.machines.filter((item) => item.id !== machine.id), stored.isos)) {
+      void deleteNativeDisk(machine.id);
       if (machinePage?.machineId === machine.id) setMachinePage(null);
       setDraft(null);
     }
@@ -288,6 +311,10 @@ export default function App() {
       await saveIsoFile(image.id, file);
       if (!persist(stored.machines, [...stored.isos, image])) {
         await deleteIsoFile(image.id);
+        return;
+      }
+      if (runtime.available) {
+        await stageIso(image.id, file);
       }
     } catch (error) {
       setActionError(`Не удалось импортировать ISO: ${errorMessage(error)}`);
@@ -302,14 +329,81 @@ export default function App() {
     }
     if (!window.confirm(`Удалить ISO «${image.name}» из библиотеки?`)) return;
     if (!persist(stored.machines, stored.isos.filter((item) => item.id !== image.id))) return;
+    void deleteNativeIso(image.id);
     void deleteIsoFile(image.id).catch((error: unknown) => {
       setActionError(`Запись удалена, но не удалось очистить файл ISO: ${errorMessage(error)}`);
     });
   }
 
+  async function handleStartMachine(machine: VmConfiguration) {
+    setActionError('');
+    if (!runtime.available) {
+      setActionError(runtime.error || 'Нативная среда QEMU недоступна.');
+      return;
+    }
+
+    let installerIsoPath: string | null = null;
+    if (machine.isoId) {
+      try {
+        const iso = await loadIsoFile(machine.isoId);
+        if (!iso) {
+          setActionError('Файл ISO не сохранён в Android-хранилище. Импортируйте его снова.');
+          return;
+        }
+        installerIsoPath = await stageIso(machine.isoId, iso);
+      } catch (error) {
+        setActionError(`Не удалось подготовить ISO: ${errorMessage(error)}`);
+        return;
+      }
+    }
+
+    try {
+      setVmStatuses((current) => ({ ...current, [machine.id]: 'STARTING' }));
+      const disk = await configureAndCreateDisk(machine, installerIsoPath);
+      if (disk.error) {
+        setVmStatuses((current) => ({ ...current, [machine.id]: 'FAILED' }));
+        setActionError(disk.error);
+        return;
+      }
+      const started = await startNativeVm(machine.id);
+      setVmStatuses((current) => ({ ...current, [machine.id]: started.status }));
+      if (!started.started) {
+        setVmStatuses((current) => ({ ...current, [machine.id]: 'FAILED' }));
+        setActionError(started.error || 'QEMU не удалось запустить процесс.');
+        return;
+      }
+      window.setTimeout(() => {
+        void getNativeVmStatus(machine.id).then((status) => {
+          setVmStatuses((current) => ({ ...current, [machine.id]: status.status }));
+          if (status.error) setActionError(status.error);
+        });
+      }, 1000);
+    } catch (error) {
+      setVmStatuses((current) => ({ ...current, [machine.id]: 'FAILED' }));
+      setActionError(`Не удалось запустить VM: ${errorMessage(error)}`);
+    }
+  }
+
+  async function handleStopMachine(machine: VmConfiguration) {
+    setActionError('');
+    try {
+      setVmStatuses((current) => ({ ...current, [machine.id]: 'STOPPING' }));
+      const stopped = await stopNativeVm(machine.id);
+      setVmStatuses((current) => ({ ...current, [machine.id]: stopped.status }));
+      if (!stopped.stopped) {
+        setVmStatuses((current) => ({ ...current, [machine.id]: 'FAILED' }));
+        setActionError(stopped.error || 'Не удалось остановить процесс QEMU.');
+      }
+    } catch (error) {
+      setVmStatuses((current) => ({ ...current, [machine.id]: 'FAILED' }));
+      setActionError(`Не удалось остановить VM: ${errorMessage(error)}`);
+    }
+  }
+
   function handleClearData() {
     if (!window.confirm('Удалить все сохранённые конфигурации и ISO-файлы с этого устройства?')) return;
     if (!persist([], [])) return;
+    void clearNativeFiles();
     void clearIsoFiles().catch((error: unknown) => {
       setActionError(`Конфигурации удалены, но не удалось очистить файлы ISO: ${errorMessage(error)}`);
     });
@@ -355,7 +449,7 @@ export default function App() {
         <div className="sidebottom glass-soft">
           <div className="orb"><Sparkles size={16} /></div>
           <b>Виртуальная лаборатория</b>
-          <p>Конфигурации сохраняются на устройстве. Запуск гостевых систем пока недоступен.</p>
+          <p>{runtime.available ? 'Нативная среда QEMU обнаружена. Доступна проверенная логика запуска.' : 'Конфигурации сохраняются на устройстве; реальный запуск требует собранный QEMU.'}</p>
           <span className="version">CAPACITOR · ANDROID 7+</span>
         </div>
       </aside>
@@ -364,7 +458,7 @@ export default function App() {
         <header>
           <div className="crumb">OEmulator <ChevronRight size={14} /> <b>{pageTitle}</b></div>
           <div className="headright">
-            <span className="status"><i /> QEMU не подключён</span>
+            <span className="status"><i /> {runtime.available ? `QEMU готов · ${runtime.abi}` : 'QEMU не подключён'}</span>
             <button className="avatar" aria-label="Открыть настройки" onClick={() => navigate('settings')}>OE</button>
           </div>
         </header>
@@ -447,6 +541,11 @@ export default function App() {
             onMachineSettings={openMachineSettings}
             onDeleteMachine={handleDeleteMachine}
             ready={stored.ready}
+            runtimeAvailable={runtime.available}
+            runtimeAbi={runtime.abi}
+            vmStatuses={vmStatuses}
+            onStartMachine={handleStartMachine}
+            onStopMachine={handleStopMachine}
           />
         )}
 
@@ -475,6 +574,10 @@ export default function App() {
                     disabled={!stored.ready}
                     onSettings={openMachineSettings}
                     onDelete={handleDeleteMachine}
+                    runtimeAvailable={runtime.available}
+                    runtimeStatus={vmStatuses[machine.id]}
+                    onStart={() => handleStartMachine(machine)}
+                    onStop={() => handleStopMachine(machine)}
                   />
                 ))}
               </div>
@@ -505,12 +608,13 @@ export default function App() {
           <ApplicationSettings
             ready={stored.ready}
             onClearData={handleClearData}
+            runtime={runtime}
           />
         )}
 
         <footer>
           <span>OEmulator <b>0.1.0</b></span>
-          <span><CircleHelp size={14} /> Среда QEMU не подключена</span>
+          <span><CircleHelp size={14} /> {runtime.available ? `Среда QEMU: ${runtime.abi}` : 'Среда QEMU не подключена'}</span>
         </footer>
       </section>
     </main>
@@ -528,6 +632,11 @@ function Overview({
   onMachineSettings,
   onDeleteMachine,
   ready,
+  runtimeAvailable,
+  runtimeAbi,
+  vmStatuses,
+  onStartMachine,
+  onStopMachine,
 }: {
   machines: VmConfiguration[];
   isos: IsoImage[];
@@ -539,6 +648,11 @@ function Overview({
   onMachineSettings: (machine: VmConfiguration) => void;
   onDeleteMachine: (machine: VmConfiguration) => void;
   ready: boolean;
+  runtimeAvailable: boolean;
+  runtimeAbi: string;
+  vmStatuses: Record<string, NativeVmStatus>;
+  onStartMachine: (machine: VmConfiguration) => void;
+  onStopMachine: (machine: VmConfiguration) => void;
 }) {
   return (
     <>
@@ -552,8 +666,8 @@ function Overview({
         <GlassCard className="stat">
           <div className="staticon violet"><Activity /></div>
           <span>РАБОЧАЯ СРЕДА QEMU</span>
-          <strong className="stat-word">Не подключена</strong>
-          <small>Сеансы и запуски не имитируются</small>
+          <strong className="stat-word">{runtimeAvailable ? 'Готова' : 'Не подключена'}</strong>
+          <small>{runtimeAvailable ? `Найдена ABI ${runtimeAbi}` : 'Сеансы не имитируются'}</small>
         </GlassCard>
         <GlassCard className="stat">
           <div className="staticon cyan"><HardDrive /></div>
@@ -586,6 +700,10 @@ function Overview({
               disabled={!ready}
               onSettings={onMachineSettings}
               onDelete={onDeleteMachine}
+              runtimeAvailable={runtimeAvailable}
+              runtimeStatus={vmStatuses[machine.id]}
+              onStart={() => onStartMachine(machine)}
+              onStop={() => onStopMachine(machine)}
             />
           ))}
           <button className="addmachine glass" onClick={onCreate} disabled={!ready}>
@@ -614,15 +732,32 @@ function MachineCard({
   machine,
   iso,
   disabled,
+  runtimeAvailable,
+  runtimeStatus,
   onSettings,
   onDelete,
+  onStart,
+  onStop,
 }: {
   machine: VmConfiguration;
   iso?: IsoImage;
   disabled: boolean;
+  runtimeAvailable: boolean;
+  runtimeStatus?: NativeVmStatus;
   onSettings: (machine: VmConfiguration) => void;
   onDelete: (machine: VmConfiguration) => void;
+  onStart: () => void;
+  onStop: () => void;
 }) {
+  const statusLabels: Record<NativeVmStatus, string> = {
+    UNKNOWN: 'Статус неизвестен',
+    STOPPED: 'Остановлена',
+    STARTING: 'Запускается',
+    RUNNING: 'Работает',
+    STOPPING: 'Останавливается',
+    FAILED: 'Ошибка',
+  };
+  const status = runtimeStatus ?? 'STOPPED';
   return (
     <GlassCard className="machine vm-card">
       <div className="machine-top">
@@ -640,15 +775,15 @@ function MachineCard({
       </div>
       <p className="machine-iso">{iso ? `ISO: ${iso.name}` : 'ISO не выбран'}</p>
       <div className="machine-foot vm-card-footer">
-        <span className="dotlabel"><i /> Не запущена</span>
+        <span className="dotlabel"><i /> {statusLabels[status]}</span>
         <div className="machine-actions">
-          <button className="vm-action-button" disabled title="Запуск станет доступен после подключения среды QEMU" aria-label={`Запустить ${machine.name}`}><Play size={15} /><span>Запустить</span></button>
-          <button className="vm-action-button" disabled title="Среда QEMU не подключена" aria-label={`Остановить ${machine.name}`}><Power size={15} /><span>Остановить</span></button>
+          <button className="vm-action-button" onClick={onStart} disabled={disabled || !runtimeAvailable || status === 'RUNNING' || status === 'STARTING'} title={runtimeAvailable ? 'Запустить реальный процесс QEMU' : 'Среда QEMU не подключена'} aria-label={`Запустить ${machine.name}`}><Play size={15} /><span>Запустить</span></button>
+          <button className="vm-action-button" onClick={onStop} disabled={disabled || !runtimeAvailable || (status !== 'RUNNING' && status !== 'STARTING' && status !== 'FAILED')} title={runtimeAvailable ? 'Остановить процесс QEMU' : 'Среда QEMU не подключена'} aria-label={`Остановить ${machine.name}`}><Power size={15} /><span>Остановить</span></button>
           <button className="vm-action-button" onClick={() => onSettings(machine)} disabled={disabled} aria-label={`Настройки: ${machine.name}`}><Settings size={15} /><span>Настройки</span></button>
           <button className="vm-action-button danger" onClick={() => onDelete(machine)} disabled={disabled} aria-label={`Удалить ${machine.name}`}><Trash2 size={15} /><span>Удалить</span></button>
         </div>
       </div>
-      <small className="runtime-hint">Статус QEMU недоступен — отображается только факт сохранения конфигурации.</small>
+      <small className="runtime-hint">{runtimeAvailable ? 'Статус получен от нативного процесса QEMU.' : 'Статус недоступен: исполняемый QEMU не найден.'}</small>
     </GlassCard>
   );
 }
@@ -810,12 +945,16 @@ function StoragePage({
   );
 }
 
-function ApplicationSettings({ ready, onClearData }: { ready: boolean; onClearData: () => void }) {
+function ApplicationSettings({ ready, onClearData, runtime }: {
+  ready: boolean;
+  onClearData: () => void;
+  runtime: { available: boolean; abi: string; error: string };
+}) {
   return (
     <section aria-labelledby="settings-heading">
       <div className="page-toolbar"><div><h2 id="settings-heading">Настройки приложения</h2><p>Состояние Android-оболочки и подключённых возможностей.</p></div></div>
       <div className="settings-list">
-        <GlassCard className="setting-row"><div className="setting-icon"><Activity size={18} /></div><div><b>Нативная среда QEMU</b><small>Не подключена: библиотека JNI и исполняемые файлы отсутствуют.</small></div><span className="settings-value">Недоступна</span></GlassCard>
+        <GlassCard className="setting-row"><div className="setting-icon"><Activity size={18} /></div><div><b>Нативная среда QEMU</b><small>{runtime.available ? 'JNI-библиотека загружена и исполняемый QEMU найден.' : runtime.error}</small></div><span className="settings-value">{runtime.available ? 'Доступна' : 'Недоступна'}</span></GlassCard>
         <GlassCard className="setting-row"><div className="setting-icon"><Cpu size={18} /></div><div><b>ABI Android-приложения</b><small>Подготовлены цели сборки хоста. Они не означают поддержку таких же архитектур гостевых ОС.</small></div><span className="settings-value">arm64-v8a · x86_64</span></GlassCard>
         <GlassCard className="setting-row"><div className="setting-icon"><MemoryStick size={18} /></div><div><b>Архитектура гостевой ОС</b><small>Не выбирается, пока нативная среда QEMU не объявит реально поддерживаемые варианты.</small></div><span className="settings-value">Не объявлена</span></GlassCard>
         <GlassCard className="setting-row"><div className="setting-icon"><FolderOpen size={18} /></div><div><b>Постоянное хранилище</b><small>Настройки хранятся локально; содержимое ISO — в IndexedDB WebView.</small></div><span className="settings-value">{ready ? 'Доступно' : 'Ошибка чтения'}</span></GlassCard>

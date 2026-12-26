@@ -63,3 +63,12 @@ export function clearIsoFiles(): Promise<void> {
     'Не удалось очистить хранилище ISO-файлов.',
   );
 }
+
+export function loadIsoFile(id: string): Promise<Blob | undefined> {
+  return openDatabase().then((database) => new Promise((resolve, reject) => {
+    const transaction = database.transaction(storeName, 'readonly');
+    const request = transaction.objectStore(storeName).get(id);
+    request.onsuccess = () => resolve(request.result instanceof Blob ? request.result : undefined);
+    request.onerror = () => reject(new Error('Не удалось прочитать сохранённый ISO-файл.'));
+  }));
+}

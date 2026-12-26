@@ -7,6 +7,7 @@ data class QemuVmConfiguration(
     val operatingSystem: String,
     val cpuCount: Int,
     val memoryMiB: Long,
+    val diskSizeGiB: Long,
     val diskImagePath: String?,
     val installerIsoPath: String?,
 )
@@ -26,18 +27,27 @@ enum class QemuVmStatus(val nativeCode: Int) {
 }
 
 /**
- * JNI contract for the future native QEMU runtime.
+ * JNI contract for the native QEMU runtime.
  *
- * No native library is bundled in this project yet; callers must not invoke these methods until
- * the matching C++ JNI implementation is built and packaged for the device ABI.
+ * Native methods return explicit unsupported/status values until a matching QEMU binary is bundled
+ * and found for the device ABI. They must not be used as a fake VM-start mechanism.
  */
 object QemuNative {
-    external fun initialize(appDataPath: String, cachePath: String, abi: String): Long
+    init {
+        try {
+            System.loadLibrary("qemu_bridge")
+        } catch (_: UnsatisfiedLinkError) {
+            // The native status methods remain unavailable without the matching JNI library.
+        }
+    }
+
+    external fun initialize(appDataPath: String, cachePath: String, nativeLibraryPath: String, abi: String): Long
     external fun configureVm(runtimeHandle: Long, configuration: QemuVmConfiguration): Boolean
     external fun startVm(runtimeHandle: Long, vmId: String): Boolean
     external fun stopVm(runtimeHandle: Long, vmId: String): Boolean
     fun getVmStatus(runtimeHandle: Long, vmId: String): QemuVmStatus =
         QemuVmStatus.fromNativeCode(nativeGetVmStatus(runtimeHandle, vmId))
+    external fun getRuntimeError(runtimeHandle: Long): String
     external fun createDiskImage(
         runtimeHandle: Long,
         path: String,
